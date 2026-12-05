@@ -1,5 +1,6 @@
 """
-Exposure, gain, frame rate and the live toggle for the displayed camera.
+Exposure, gain, frame rate, the live toggle, and measurement capture
+for the displayed camera.
 
 A section hides itself when its `get_*_range()` returns `None`, which is
 how optional capability is handled instead of an isinstance check.
@@ -9,16 +10,16 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
-
-from core.camera_interface import CameraInterface
 
 _DEBOUNCE_MS = 100
 # Gain and frame rate ranges are typically much narrower than exposure
@@ -29,10 +30,15 @@ _FRAME_RATE_SLIDER_SCALE = 10
 
 class ControlsPanel(QWidget):
     live_toggled = Signal(bool)  # True: start live. False: stop live.
+    # The window owns the controller; these only report what the user asked for.
+    new_measurement_requested = Signal(str)
+    load_measurement_requested = Signal(str)
+    capture_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self._cam: Optional[CameraInterface] = None
+        self._controller = None
+        self._kind: Optional[str] = None
 
         self.live_button = QPushButton("Start Live")
         self.live_button.setCheckable(True)
@@ -56,6 +62,25 @@ class ControlsPanel(QWidget):
         self.frame_rate_value_label = QLabel("--")
         self.frame_rate_slider.valueChanged.connect(self._on_frame_rate_slider_changed)
         self._frame_rate_debounce = self._debounce(self._apply_frame_rate)
+
+        self.measurement_group = QGroupBox("Measurement")
+        self.measurement_name_edit = QLineEdit()
+        self.measurement_name_edit.setPlaceholderText("Measurement name")
+        self.new_measurement_button = QPushButton("New measurement")
+        self.new_measurement_button.clicked.connect(self._emit_new_measurement)
+        self.capture_button = QPushButton("Capture frame")
+        self.capture_button.setEnabled(False)
+        self.capture_button.setToolTip(
+            "Save one frame from the displayed Basler or Thorlabs camera"
+        )
+        self.capture_button.clicked.connect(self.capture_requested.emit)
+        self.measurement_picker = QComboBox()
+        self.measurement_picker.setPlaceholderText("Saved measurements")
+        self.load_measurement_button = QPushButton("Load measurement")
+        self.load_measurement_button.setEnabled(False)
+        self.load_measurement_button.clicked.connect(self._emit_load_measurement)
+        self.measurement_status = QLabel("No measurement")
+        self.measurement_status.setWordWrap(True)
 
         self._build_layout()
         self.reset()
@@ -81,49 +106,89 @@ class ControlsPanel(QWidget):
             row.addWidget(slider)
             row.addWidget(value_label)
 
+        measurement_layout = QVBoxLayout(self.measurement_group)
+        measurement_layout.addWidget(self.measurement_name_edit)
+        measurement_layout.addWidget(self.new_measurement_button)
+        measurement_layout.addWidget(self.measurement_picker)
+        measurement_layout.addWidget(self.load_measurement_button)
+        measurement_layout.addWidget(self.capture_button)
+        measurement_layout.addWidget(self.measurement_status)
+
         layout = QVBoxLayout(self)
         layout.addWidget(self.live_button)
         layout.addWidget(self.exposure_group)
         layout.addWidget(self.gain_group)
         layout.addWidget(self.frame_rate_group)
+        layout.addWidget(self.measurement_group)
         layout.addStretch(1)
+
+    def _emit_new_measurement(self) -> None:
+        self.new_measurement_requested.emit(self.measurement_name())
+
+    def _emit_load_measurement(self) -> None:
+        measurement_id = self.measurement_picker.currentText().strip()
+        if measurement_id:
+            self.load_measurement_requested.emit(measurement_id)
+
+    def set_measurement_choices(self, measurement_ids, select: Optional[str] = None) -> None:
+        """Replace the saved-measurement list. `select` becomes the current row."""
+        current = select or self.measurement_picker.currentText()
+        self.measurement_picker.blockSignals(True)
+        self.measurement_picker.clear()
+        self.measurement_picker.addItems(measurement_ids)
+        if current in measurement_ids:
+            self.measurement_picker.setCurrentText(current)
+        self.measurement_picker.blockSignals(False)
+        self.load_measurement_button.setEnabled(bool(measurement_ids))
+
+    def measurement_name(self) -> str:
+        return self.measurement_name_edit.text().strip()
+
+    def set_capture_enabled(self, enabled: bool) -> None:
+        """Capture writes Basler and Thorlabs frames only."""
+        self.capture_button.setEnabled(enabled)
+
+    def set_measurement_status(self, text: str) -> None:
+        self.measurement_status.setText(text)
 
     # -- lifecycle, driven by MainWindow --
 
-    def configure_for_camera(self, cam: Optional[CameraInterface]) -> None:
+    def configure_for_camera(self, controller, kind: str) -> None:
         """
         Point the panel at the displayed camera, or at nothing.
 
-        Called on connect and whenever the displayed device changes, so the
-        sliders always describe the camera the user is actually watching.
+        Sliders call the controller rather than the camera object. The
+        controller is what records settings and talks to whichever device
+        is attached under `kind`.
         """
-        if cam is None:
+        if controller is None or not kind:
             self.reset()
             return
 
-        self._cam = cam
+        self._controller = controller
+        self._kind = kind
 
-        lo, hi = cam.get_exposure_range_us()
+        lo, hi = controller.get_exposure_range_us(kind)
         self.exposure_slider.setEnabled(True)
         self.exposure_slider.blockSignals(True)
         self.exposure_slider.setRange(int(lo), int(hi))
-        self.exposure_slider.setValue(int(cam.get_exposure_us()))
+        self.exposure_slider.setValue(int(controller.get_exposure_us(kind)))
         self.exposure_slider.blockSignals(False)
-        self._update_exposure_label(cam.get_exposure_us())
+        self._update_exposure_label(controller.get_exposure_us(kind))
 
         self._configure_optional(
             self.gain_group,
             self.gain_slider,
-            cam.get_gain_range(),
-            cam.get_gain(),
+            controller.get_gain_range(kind),
+            controller.get_gain(kind),
             _GAIN_SLIDER_SCALE,
             self._update_gain_label,
         )
         self._configure_optional(
             self.frame_rate_group,
             self.frame_rate_slider,
-            cam.get_frame_rate_range_hz(),
-            cam.get_frame_rate_hz(),
+            controller.get_frame_rate_range_hz(kind),
+            controller.get_frame_rate_hz(kind),
             _FRAME_RATE_SLIDER_SCALE,
             self._update_frame_rate_label,
         )
@@ -144,7 +209,8 @@ class ControlsPanel(QWidget):
 
     def reset(self) -> None:
         """Clear back to the no-camera state."""
-        self._cam = None
+        self._controller = None
+        self._kind = None
 
         self.live_button.blockSignals(True)
         self.live_button.setChecked(False)
@@ -174,9 +240,13 @@ class ControlsPanel(QWidget):
         self._exposure_debounce.start()
 
     def _apply_exposure(self) -> None:
-        if self._cam is None:
+        if self._controller is None or self._kind is None:
             return
-        applied = self._cam.set_exposure_us(float(self.exposure_slider.value()))
+        applied = self._controller.set_exposure_us(
+            self._kind, float(self.exposure_slider.value())
+        )
+        if applied is None:
+            return
         self.exposure_slider.blockSignals(True)
         self.exposure_slider.setValue(int(applied))
         self.exposure_slider.blockSignals(False)
@@ -192,9 +262,11 @@ class ControlsPanel(QWidget):
         self._gain_debounce.start()
 
     def _apply_gain(self) -> None:
-        if self._cam is None:
+        if self._controller is None or self._kind is None:
             return
-        applied = self._cam.set_gain(self.gain_slider.value() / _GAIN_SLIDER_SCALE)
+        applied = self._controller.set_gain(
+            self._kind, self.gain_slider.value() / _GAIN_SLIDER_SCALE
+        )
         if applied is None:
             return
         self.gain_slider.blockSignals(True)
@@ -212,10 +284,10 @@ class ControlsPanel(QWidget):
         self._frame_rate_debounce.start()
 
     def _apply_frame_rate(self) -> None:
-        if self._cam is None:
+        if self._controller is None or self._kind is None:
             return
-        applied = self._cam.set_frame_rate_hz(
-            self.frame_rate_slider.value() / _FRAME_RATE_SLIDER_SCALE
+        applied = self._controller.set_frame_rate_hz(
+            self._kind, self.frame_rate_slider.value() / _FRAME_RATE_SLIDER_SCALE
         )
         if applied is None:
             return

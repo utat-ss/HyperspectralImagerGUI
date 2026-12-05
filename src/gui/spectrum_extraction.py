@@ -19,4 +19,11 @@ import numpy as np
 
 
 def extract_spectrum(frame: np.ndarray) -> np.ndarray:
-    return frame.mean(axis=0)
+    data = np.asarray(frame)
+    if data.ndim == 3:
+        # Colour frames (Basler RGB) are H x W x C. Collapse channels first
+        # so the trace stays 1D and in the same 0..(2**bit_depth - 1) range
+        # as the source pixels. A channel axis left in place makes the
+        # spectrum plot reject the array.
+        data = data.mean(axis=2)
+    return data.mean(axis=0)

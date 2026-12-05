@@ -48,10 +48,9 @@ Run `python src/gui/app.py webcam` to launch against any connected webcam via
 OpenCV, or `python src/gui/app.py mock` for synthetic frames — both let you
 develop and test the GUI with no scientific camera attached.
 
-The Basler backend is **not** currently selectable: `BaslerCamera` does not implement
-the abstract `get_exposure_range_us`, so it cannot be constructed. Once that is fixed it
-becomes another hardware-free option, since `PYLON_CAMEMU=1` makes pylon expose an
-emulated device through the real grab path.
+Basler is selectable from the Connect tab and with `python src/gui/app.py basler`.
+It needs the pylon runtime. Set `PYLON_CAMEMU=1` before launch to use pylon's
+emulated camera instead of hardware; that still goes through the real grab path.
 
 # Using the GUI
 
@@ -62,7 +61,7 @@ python src/gui/app.py mock
 
 The optional argument auto-connects a device and opens on the Live Data Viewer.
 Omit it to start on the Connect tab with nothing connected, which is what a real
-user sees. Devices: `mock`, `webcam`, `thorlabs`.
+user sees. Devices: `mock`, `webcam`, `thorlabs`, `basler`.
 
 There are two tabs.
 
@@ -78,3 +77,19 @@ middle, camera controls on the right.
 - **Start Live** begins streaming. Achieved frame rate is shown bottom-right.
 - **Exposure / Gain / Frame rate** apply while live. A control hides itself when the
   connected camera reports that it does not support it.
+- **New measurement** creates a folder under `measurements/`. **Load measurement**
+  reopens one of those folders and makes it the active session, so the next
+  capture is appended to it. **Capture frame** grabs one frame from the
+  displayed Basler or Thorlabs camera and writes it there (`raw/basler/` or
+  `raw/thorlabs/`). If no measurement is open yet, Capture creates one using
+  the name field. A running live view pauses for the grab and then resumes.
+  Mock and webcam stay on screen only; the measurement store records the two
+  instrument cameras. Exposure, gain, and frame rate are sent through the
+  controller, as is live view.
+
+**Process** — run the ticked operations on the frame currently on screen and
+save the result into the open measurement. **Save thumbnail** stores that
+frame as `thumbnail.png`. **Build datacube** stacks the saved Thorlabs frames,
+or the Basler frames when no Thorlabs frames exist, into `raw/datacube.npy`.
+**Save frame as calibration** writes the current frame under `raw/calibration/`.
+**Add calibration file** copies a file you already have into that same folder.

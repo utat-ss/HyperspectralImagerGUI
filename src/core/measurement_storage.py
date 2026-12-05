@@ -91,8 +91,13 @@ def _utc_now() -> datetime:
 
 
 def make_measurement_id(prefix: str = "meas") -> str:
-    """e.g. meas_20260822_143052."""
-    stamp = _utc_now().strftime("%Y%m%d_%H%M%S")
+    """e.g. meas_20260822_143052_184203.
+
+    Seconds alone collide when the GUI creates two measurements back to
+    back (Capture auto-creates one, then New measurement). Microseconds
+    keep those folders distinct.
+    """
+    stamp = _utc_now().strftime("%Y%m%d_%H%M%S_%f")
     return f"{prefix}_{stamp}"
 
 
@@ -111,6 +116,18 @@ class MeasurementStorage:
 
     def measurement_dir(self, measurement_id: str) -> Path:
         return self.root / sanitize_id(measurement_id)
+
+    def list_ids(self) -> list[str]:
+        """Folder names that contain metadata.json, newest id first."""
+        if not self.root.is_dir():
+            return []
+        found = [
+            child.name
+            for child in self.root.iterdir()
+            if child.is_dir() and (child / _METADATA_NAME).is_file()
+        ]
+        found.sort(reverse=True)
+        return found
 
     def create(
         self,
@@ -236,6 +253,25 @@ class MeasurementStorage:
         dest = dest_dir / name
         dest.write_bytes(source.read_bytes())
         relative = f"{_RAW}/{_CALIBRATION}/{name}"
+        if relative not in measurement.raw.calibration_files:
+            measurement.raw.calibration_files.append(relative)
+        if save_metadata:
+            self.save(measurement)
+        return relative
+
+    def add_calibration_array(
+        self,
+        measurement: Measurement,
+        array: np.ndarray,
+        stem: str = "calibration",
+        save_metadata: bool = True,
+    ) -> str:
+        """Write one calibration frame under raw/calibration/ and record its path."""
+        folder = self.measurement_dir(measurement.id)
+        dest_dir = folder / _RAW / _CALIBRATION
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        filename = _write_array_or_image(dest_dir, stem, array)
+        relative = f"{_RAW}/{_CALIBRATION}/{filename}"
         if relative not in measurement.raw.calibration_files:
             measurement.raw.calibration_files.append(relative)
         if save_metadata:

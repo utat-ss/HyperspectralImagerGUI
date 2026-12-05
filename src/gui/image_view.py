@@ -19,11 +19,17 @@ class LiveImageView(pg.ImageView):
         self._first_frame = True  # re-fit the view/histogram to the new range on the next frame
 
     def show_frame(self, frame: np.ndarray) -> None:
+        image = np.asarray(frame)
+        # Basler colour frames are H x W x 3. levelMode tells ImageView to
+        # scale those channels with the bit-depth range instead of treating
+        # the array as a stack of mono frames.
+        color = image.ndim == 3 and image.shape[-1] in (3, 4)
         self.setImage(
-            frame,
+            image,
             autoRange=self._first_frame,
             autoLevels=False,
             autoHistogramRange=self._first_frame,
             levels=self._levels,
+            levelMode="rgba" if color else "mono",
         )
         self._first_frame = False
