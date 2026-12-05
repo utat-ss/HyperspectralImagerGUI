@@ -11,7 +11,7 @@ Docs: https://docs.baslerweb.com/pylonapi/
 
 import re
 import threading
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 from pypylon import pylon
@@ -139,29 +139,115 @@ class BaslerCamera(CameraInterface):
     # Settings
     # ------------------------------------------------------------------
 
-    def set_exposure_us(self, exposure_us: float) -> None:
+    def set_exposure_us(self, exposure_us: float) -> float:
+        """
+        Write exposure, or raise RuntimeError if the request is outside
+        the camera's range. Returns the value the camera holds afterward,
+        which can differ from the request when the node rounds to its
+        increment. The GUI slider uses that read-back.
+        """
         self._require_connected("set exposure")
         # Auto exposure overwrites or locks the manual value.
         self._disable_auto("ExposureAuto")
         exposure = self._require_feature(_EXPOSURE_FEATURES, "exposure time")
         self._set_numeric(exposure, float(exposure_us), "exposure time (us)")
+        return float(exposure.GetValue())
 
     def get_exposure_us(self) -> float:
         self._require_connected("read exposure")
         exposure = self._require_feature(_EXPOSURE_FEATURES, "exposure time")
         return float(exposure.GetValue())
 
-    def set_gain(self, gain: float) -> None:
-        """Float dB on modern cameras, integer device units on older ones."""
-        self._require_connected("set gain")
-        self._disable_auto("GainAuto")
+    def get_exposure_range_us(self) -> Tuple[float, float]:
+        """(min, max) exposure in microseconds, for the GUI slider bounds."""
+        self._require_connected("read exposure range")
+        exposure = self._require_feature(_EXPOSURE_FEATURES, "exposure time")
+        return (float(exposure.GetMin()), float(exposure.GetMax()))
 
+    def set_gain(self, gain: float) -> Optional[float]:
+        """
+        Float dB on modern cameras, integer device units on older ones.
+
+        Returns the gain the camera holds afterward, or None when this
+        device has no gain control (nothing is written in that case).
+        """
+        self._require_connected("set gain")
         gain_node = self._find_feature("Gain")
         if gain_node is not None:
+            self._disable_auto("GainAuto")
             self._set_numeric(gain_node, float(gain), "gain (dB)")
-            return
-        raw = self._require_feature(("GainRaw",), "gain")
+            return float(gain_node.GetValue())
+        raw = self._find_feature("GainRaw")
+        if raw is None:
+            return None
+        self._disable_auto("GainAuto")
         self._set_numeric(raw, int(gain), "gain (raw device units)")
+        return float(raw.GetValue())
+
+    def get_gain(self) -> Optional[float]:
+        self._require_connected("read gain")
+        node = self._gain_node()
+        if node is None:
+            return None
+        return float(node.GetValue())
+
+    def get_gain_range(self) -> Optional[Tuple[float, float]]:
+        """(min, max) gain, or None when this camera has no gain control."""
+        self._require_connected("read gain range")
+        node = self._gain_node()
+        if node is None:
+            return None
+        try:
+            return (float(node.GetMin()), float(node.GetMax()))
+        except Exception:
+            # Listed nodes can still refuse GetMin. Hide the slider.
+            return None
+
+    def set_frame_rate_hz(self, frame_rate_hz: float) -> Optional[float]:
+        """
+        Clamp into AcquisitionFrameRate's range and return the read-back.
+
+        Returns None when this camera has no frame-rate node. Enabling
+        AcquisitionFrameRateEnable is required on most Baslers; without
+        it the node ignores writes and the camera free-runs from exposure.
+        """
+        self._require_connected("set frame rate")
+        node = self._frame_rate_node()
+        if node is None:
+            return None
+        self._enable_frame_rate_control()
+        low, high = float(node.GetMin()), float(node.GetMax())
+        requested = min(max(float(frame_rate_hz), low), high)
+        self._set_numeric(node, requested, "frame rate (Hz)")
+        return float(node.GetValue())
+
+    def get_frame_rate_hz(self) -> Optional[float]:
+        self._require_connected("read frame rate")
+        node = self._frame_rate_node()
+        if node is None or not node.IsReadable():
+            return None
+        return float(node.GetValue())
+
+    def get_frame_rate_range_hz(self) -> Optional[Tuple[float, float]]:
+        """
+        (min, max) fps, or None when the camera has no frame-rate control.
+
+        A failure to read the limits hides the GUI slider instead of
+        failing the connection: some models only publish the range after
+        frame-rate control is enabled, and that enable is a behavior
+        change we don't want just from opening the panel.
+        """
+        self._require_connected("read frame rate range")
+        node = self._frame_rate_node()
+        if node is None:
+            return None
+        try:
+            low, high = float(node.GetMin()), float(node.GetMax())
+        except Exception:
+            return None
+        if high <= low:
+            return None
+        return (low, high)
 
     def get_bit_depth(self) -> int:
         """
@@ -391,6 +477,21 @@ class BaslerCamera(CameraInterface):
         acquisition_mode = self._find_feature("AcquisitionMode")
         if acquisition_mode is not None and acquisition_mode.CanSetValue("Continuous"):
             acquisition_mode.SetValue("Continuous")
+
+    def _gain_node(self):
+        """Gain (dB) when the camera has it, otherwise GainRaw, otherwise None."""
+        node = self._find_feature("Gain")
+        if node is not None:
+            return node
+        return self._find_feature("GainRaw")
+
+    def _frame_rate_node(self):
+        return self._find_feature("AcquisitionFrameRate", "AcquisitionFrameRateAbs")
+
+    def _enable_frame_rate_control(self) -> None:
+        enable = self._find_feature("AcquisitionFrameRateEnable")
+        if enable is not None and enable.IsWritable():
+            enable.SetValue(True)
 
     def _disable_auto(self, feature: str) -> None:
         auto = self._find_feature(feature)

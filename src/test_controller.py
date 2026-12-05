@@ -64,11 +64,18 @@ class FakeCamera(CameraInterface):
     def is_connected(self) -> bool:
         return self._connected
 
-    def set_exposure_us(self, exposure_us: float) -> None:
+    def set_exposure_us(self, exposure_us: float) -> float:
         self._exposure_us = exposure_us
+        return self._exposure_us
 
     def get_exposure_us(self) -> float:
         return self._exposure_us
+
+    def get_exposure_range_us(self):
+        return (1.0, 1_000_000.0)
+
+    def get_bit_depth(self) -> int:
+        return 8 if self._frame.ndim == 3 else 16
 
     def set_gain(self, gain: float) -> None:
         self._gain = gain
@@ -208,6 +215,54 @@ if __name__ == "__main__":
             check_true("omitted thorlabs is not auto-built", False)
         except ControllerError:
             check_true("omitted thorlabs is not auto-built", True)
+
+        print("--- attach an already-open camera ---")
+        attached = FakeCamera("Basler Attached", basler_frame)
+        attached.connect()
+        holder = ApplicationController(tmp)
+        holder.create_measurement(measurement_id="meas_attach")
+        try:
+            holder.capture_frame(CameraName.BASLER)
+            check_true("capture before attach raises", False)
+        except ControllerError:
+            check_true("capture before attach raises", True)
+        holder.attach(CameraName.BASLER, attached)
+        check("attach does not call connect again", attached.connect_calls, 1)
+        attached_result = holder.capture_frame(CameraName.BASLER)
+        check(
+            "attached capture path",
+            attached_result.relative_path,
+            "raw/basler/frame_000.png",
+        )
+        holder.attach(CameraName.BASLER, None)
+        try:
+            holder.capture_frame(CameraName.BASLER)
+            check_true("detach blocks capture", False)
+        except ControllerError:
+            check_true("detach blocks capture", True)
+        check("detach does not disconnect", attached.disconnect_calls, 0)
+
+        print("--- processing, thumbnail, datacube ---")
+        cube_relative = controller.build_datacube()
+        check("datacube path", cube_relative, "raw/datacube.npy")
+        cube = np.load(controller.measurement_dir() / "raw" / "datacube.npy")
+        check("datacube stacks the thorlabs frame", cube.shape, (1,) + thor_frame.shape)
+        check("thumbnail path", controller.set_thumbnail(np.zeros((4, 4), dtype=np.uint8)), "thumbnail.png")
+        processed = controller.run_processing(
+            np.array([[0.0, 2.0], [0.0, 4.0]]),
+            ["normalize", "row_mean"],
+            "trace",
+        )
+        check("processed id", processed.product_id, "trace")
+        check("processed kind", processed.kind, "spectrum")
+        check_true("row mean after normalize", np.allclose(processed.array, [0.0, 0.75]))
+        calibration = controller.save_calibration_frame(np.zeros((2, 2), dtype=np.uint8))
+        check("calibration frame path", calibration, "raw/calibration/calibration_000.png")
+        try:
+            controller.run_processing(thor_frame, [], "empty")
+            check_true("processing with no operations raises", False)
+        except ControllerError:
+            check_true("processing with no operations raises", True)
 
         print()
         if _failures:

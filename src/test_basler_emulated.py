@@ -65,9 +65,18 @@ if __name__ == '__main__':
           camera.is_connected(), True)
     print(f'[info] model: {camera.name}, bit depth: {camera.get_bit_depth()}')
 
-    camera.set_exposure_us(25000)
+    returned_exposure = camera.set_exposure_us(25000)
     check('exposure round-trip', camera.get_exposure_us(), 25000.0)
-    camera.set_gain(3.0)
+    check('set_exposure_us returns the held value', returned_exposure, 25000.0)
+    exposure_range = camera.get_exposure_range_us()
+    check(
+        'held exposure is inside the reported range',
+        exposure_range[0] <= returned_exposure <= exposure_range[1],
+        True,
+    )
+    held_gain = camera.set_gain(3.0)
+    check('set_gain returns a value', held_gain is not None, True)
+    check('gain range is reported', camera.get_gain_range() is not None, True)
 
     # genicam's own exceptions aren't RuntimeError, so a GUI's
     # `except RuntimeError` would sail straight past them.

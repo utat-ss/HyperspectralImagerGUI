@@ -54,9 +54,17 @@ class CameraSession(QObject):
     DISPLAY_HZ = 30.0
     STALL_TIMEOUT_S = 2.0
 
-    def __init__(self, cam: CameraInterface, parent: Optional[QObject] = None):
+    def __init__(
+        self,
+        cam: CameraInterface,
+        parent: Optional[QObject] = None,
+        controller=None,
+        kind: Optional[str] = None,
+    ):
         super().__init__(parent)
         self._cam = cam
+        self._controller = controller
+        self._kind = kind
 
         self._lock = threading.Lock()
         self._latest_frame: Optional[np.ndarray] = None
@@ -74,12 +82,22 @@ class CameraSession(QObject):
         self._latest_frame = None
         self._seconds_since_frame = 0.0
         self._stall_notified = False
-        self._cam.start_live(self._on_background_frame)
+        if self._controller is not None:
+            self._controller.start_live(self._kind, self._on_background_frame)
+        else:
+            self._cam.start_live(self._on_background_frame)
         self._display_timer.start(int(1000.0 / self.DISPLAY_HZ))
+
+    def is_running(self) -> bool:
+        """True while the display timer is pulling frames."""
+        return self._display_timer.isActive()
 
     def stop(self) -> None:
         self._display_timer.stop()
-        self._cam.stop_live()
+        if self._controller is not None:
+            self._controller.stop_live(self._kind)
+        else:
+            self._cam.stop_live()
 
     def _on_background_frame(self, frame: np.ndarray) -> None:
         # Background poll thread. Nothing but the assignment below may

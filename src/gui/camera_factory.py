@@ -12,7 +12,7 @@ from typing import Iterator, Optional, Tuple
 from core.camera_interface import CameraInterface
 from core.mock_camera import MockCamera
 
-AVAILABLE_BACKENDS = ("mock", "thorlabs", "webcam")
+AVAILABLE_BACKENDS = ("mock", "thorlabs", "webcam", "basler")
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class Device:
 #: development and the showcase demo.
 DEVICES: Tuple[Device, ...] = (
     Device("thorlabs", "Thorlabs hyperspectral linescan (CS135MUN)"),
+    Device("basler", "Basler camera"),
     Device("mock", "Mock camera (test pattern)"),
     Device("webcam", "Webcam (OpenCV)"),
 )
@@ -76,10 +77,18 @@ def open_backend(kind: str) -> Iterator[CameraInterface]:
 
         with open_thorlabs_camera() as cam:
             yield cam
-    # NOTE: "basler" is deliberately absent. core/basler_camera.py does not
-    # implement the abstract get_exposure_range_us, so BaslerCamera cannot be
-    # instantiated; registering it here would only produce a TypeError at
-    # connect time.
+    elif kind == "basler":
+        # Imported lazily so a missing pypylon install does not block mock.
+        # PYLON_CAMEMU=1 (set by the user, not here) makes pylon expose an
+        # emulated device through this same path.
+        from core.basler_camera import BaslerCamera
+
+        cam = BaslerCamera()
+        cam.connect()
+        try:
+            yield cam
+        finally:
+            cam.disconnect()
     elif kind == "webcam":
         # Imported lazily for the same reason as thorlabs above: opencv
         # shouldn't be a hard requirement just to run the mock backend.
